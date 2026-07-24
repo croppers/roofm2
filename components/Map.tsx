@@ -7,14 +7,21 @@ import 'leaflet-draw/dist/leaflet.draw.css';
 
 interface MapProps {
   center: { lat: number; lng: number };
+  showLocationMarker: boolean;
   onPolygonComplete: (coords: { lat: number; lng: number }[]) => void;
-  outlineCoords?: { lat: number; lng: number }[] | null;
+  outlineCoords: { lat: number; lng: number }[] | null;
 }
 
-export default function Map({ center, onPolygonComplete, outlineCoords }: MapProps) {
+export default function Map({
+  center,
+  showLocationMarker,
+  onPolygonComplete,
+  outlineCoords,
+}: MapProps) {
   const mapRef = useRef<L.Map | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const drawnItemsRef = useRef<L.FeatureGroup | null>(null);
+  const locationMarkerRef = useRef<L.CircleMarker | null>(null);
   const onPolygonCompleteRef = useRef(onPolygonComplete);
   onPolygonCompleteRef.current = onPolygonComplete;
 
@@ -33,7 +40,6 @@ export default function Map({ center, onPolygonComplete, outlineCoords }: MapPro
     if (mapRef.current) {
       mapRef.current.fitBounds(polygon.getBounds(), { padding: [40, 40], maxZoom: 20 });
     }
-    onPolygonCompleteRef.current(coords);
   }, []);
 
   // Initialize map once
@@ -47,7 +53,7 @@ export default function Map({ center, onPolygonComplete, outlineCoords }: MapPro
     });
 
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-      attribution: 'Tiles &copy; Esri',
+      attribution: 'Powered by Esri | Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community',
       maxZoom: 21,
       maxNativeZoom: 19,
     }).addTo(map);
@@ -118,15 +124,49 @@ export default function Map({ center, onPolygonComplete, outlineCoords }: MapPro
     }
   }, [center]);
 
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (!showLocationMarker) {
+      locationMarkerRef.current?.remove();
+      locationMarkerRef.current = null;
+      return;
+    }
+
+    if (locationMarkerRef.current) {
+      locationMarkerRef.current.setLatLng([center.lat, center.lng]);
+      return;
+    }
+
+    locationMarkerRef.current = L.circleMarker([center.lat, center.lng], {
+      radius: 5,
+      color: '#ffffff',
+      weight: 2,
+      fillColor: '#2563eb',
+      fillOpacity: 1,
+    })
+      .bindTooltip('Searched location')
+      .addTo(map);
+  }, [center, showLocationMarker]);
+
   // Draw auto-outline when outlineCoords changes
   useEffect(() => {
-    if (outlineCoords && outlineCoords.length > 0) {
+    if (outlineCoords === null) {
+      drawnItemsRef.current?.clearLayers();
+      return;
+    }
+    if (outlineCoords.length >= 3) {
       drawPolygon(outlineCoords);
     }
   }, [outlineCoords, drawPolygon]);
 
   return (
-    <div className="rounded-xl overflow-hidden shadow-lg ring-1 ring-gray-200 dark:ring-gray-700 h-full">
+    <div
+      className="h-full overflow-hidden rounded-xl border border-gray-200 shadow-sm dark:border-gray-700"
+      role="region"
+      aria-label="Satellite map and roof outline editor"
+    >
       <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
     </div>
   );

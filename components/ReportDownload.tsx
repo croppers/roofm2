@@ -1,458 +1,420 @@
 'use client';
-import { useRef, useState } from 'react';
-import { Line } from 'react-chartjs-2';
+
+import { useEffect, useRef, useState } from 'react';
+import { Bar } from 'react-chartjs-2';
 import {
-  Chart as ChartJS,
+  BarElement,
   CategoryScale,
+  Chart as ChartJS,
+  Legend,
   LinearScale,
-  PointElement,
-  LineElement,
-  Filler,
   Title,
   Tooltip,
-  Legend
 } from 'chart.js';
-import { jsPDF } from 'jspdf';
-import html2canvas from 'html2canvas';
 import type { ChartOptions } from 'chart.js';
-import { useSearchParams } from 'next/navigation';
+import type { EstimateAssumptions } from '../utils/estimates';
+import { MONTHS } from '../utils/estimates';
 
-ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Filler, Title, Tooltip, Legend);
+ChartJS.register(CategoryScale, LinearScale, BarElement, Title, Tooltip, Legend);
+
+export interface PotentialResults {
+  monthlySolarKwh: number[];
+  annualSolarKwh: number;
+  capacityKw: number;
+  capacityFactorPercent?: number;
+  solarMethod: 'pysam-pvwatts-v8' | 'screening';
+  solarSource?: {
+    model: string;
+    version: string;
+    weather: string;
+    period: string;
+    timeStandard: string;
+    years: number[];
+  };
+  solarWarning?: string;
+  monthlyRainwaterLiters: number[];
+  annualRainwaterLiters: number;
+  climateSource: {
+    name: string;
+    period: string;
+  };
+}
 
 interface ReportDownloadProps {
   address: string;
   areaSqm: number;
-  monthlySolar: Record<string, number>;
-  monthlyPrecip: Record<string, number>;
-  mapImageDataUrl: string | null;
+  location: { lat: number; lng: number };
+  assumptions: EstimateAssumptions;
+  results: PotentialResults;
 }
 
-export default function ReportDownload({ address, areaSqm, monthlySolar, monthlyPrecip, mapImageDataUrl }: ReportDownloadProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const chartsRef = useRef<HTMLDivElement>(null);
-  const searchParams = useSearchParams();
-  const units = searchParams?.get('units') === 'imperial' ? 'imperial' : 'metric';
+const number = (value: number, maximumFractionDigits = 0) =>
+  value.toLocaleString(undefined, { maximumFractionDigits });
 
-  const [waterEfficiency, setWaterEfficiency] = useState(0.8);
-  const [panelEfficiency, setPanelEfficiency] = useState(0.2);
-  const [roofCoverage, setRoofCoverage] = useState(0.6);
-  const [storageCapacity, setStorageCapacity] = useState(units === 'imperial' ? 100 : 400);
-  const [dailyUsage, setDailyUsage] = useState(units === 'imperial' ? 80 : 300);
+const yearList = (years: number[]) => {
+  if (years.length <= 1) return years.join('');
+  if (years.length === 2) return `${years[0]} and ${years[1]}`;
+  return `${years.slice(0, -1).join(', ')}, and ${years[years.length - 1]}`;
+};
 
-  const exponentialSample = (mean: number): number => {
-    if (mean <= 0) return 0;
-    return -mean * Math.log(1 - Math.random());
-  };
+const chartOptions = (title: string, unit: string, isDark: boolean): ChartOptions<'bar'> => {
+  const textColor = isDark ? '#d1d5db' : '#4b5563';
+  const tickColor = isDark ? '#9ca3af' : '#6b7280';
 
-  const runHarvestingSimulation = () => {
-    const months = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
-    const daysInMonth = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    let storage = 0;
-    const dailyCaptured: number[] = [];
-    const dailyCoveragePercent: number[] = [];
-
-    months.forEach(month => {
-      const dailyMeanPrecipMm = monthlyPrecip[String(month + 1)] || 0;
-      for (let day = 0; day < daysInMonth[month]; day++) {
-        const dailyPrecipMm = exponentialSample(dailyMeanPrecipMm);
-        const capturedLiters = dailyPrecipMm * areaSqm * waterEfficiency;
-        const capturedVolume = units === 'imperial'
-          ? capturedLiters * 0.264172
-          : capturedLiters;
-        const spaceAvailable = storageCapacity - storage;
-        const actualCaptured = Math.min(capturedVolume, spaceAvailable);
-        storage += actualCaptured;
-        const usageFromStorage = Math.min(dailyUsage, storage);
-        storage -= usageFromStorage;
-        const coveragePercent = dailyUsage > 0 ? (usageFromStorage / dailyUsage) * 100 : 0;
-        dailyCaptured.push(actualCaptured);
-        dailyCoveragePercent.push(coveragePercent);
-      }
-    });
-
-    return { dailyCaptured, dailyCoveragePercent };
-  };
-
-  const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-  const daysInMonth = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  const solarData = months.map((_,i) => monthlySolar[String(i+1)] ?? 0);
-  const precipData = months.map((_,i) => monthlyPrecip[String(i+1)] ?? 0);
-
-  const { dailyCaptured, dailyCoveragePercent } = runHarvestingSimulation();
-
-  let dayIndex = 0;
-  const monthlyAvgCaptured: number[] = [];
-  const monthlyAvgCoverage: number[] = [];
-
-  daysInMonth.forEach((days) => {
-    const monthDays = dailyCaptured.slice(dayIndex, dayIndex + days);
-    const monthCoverage = dailyCoveragePercent.slice(dayIndex, dayIndex + days);
-    monthlyAvgCaptured.push(monthDays.reduce((sum, val) => sum + val, 0) / days);
-    monthlyAvgCoverage.push(monthCoverage.reduce((sum, val) => sum + val, 0) / days);
-    dayIndex += days;
-  });
-
-  const MJ_TO_KWH = 1 / 3.6;
-  const solarDataKwh = solarData.map(v => v * MJ_TO_KWH);
-  const solarDataMonthlyKwh = solarDataKwh.map((v, i) => v * daysInMonth[i]);
-  const precipMonthlyRaw = precipData.map((v, i) => v * daysInMonth[i]);
-  const displayPrecipMonthly = units === 'imperial'
-    ? precipMonthlyRaw.map(v => v * 0.0393701)
-    : precipMonthlyRaw.map(v => v * 0.1);
-  const precipMonthlyUnitText = units === 'imperial' ? 'Precip (in/month)' : 'Precip (cm/month)';
-  const waterUnitText = units === 'imperial' ? 'Water (gal/day)' : 'Water (L/day)';
-
-  const baseChartOptions: Partial<ChartOptions<'line'>> = {
+  return {
     responsive: true,
     maintainAspectRatio: false,
+    animation: false,
     plugins: {
-      legend: {
-        labels: {
-          boxWidth: 12,
-          usePointStyle: true,
-          pointStyle: 'circle',
-          font: { size: 11 }
-        }
-      }
-    },
-    elements: {
-      point: { radius: 3, hoverRadius: 5 },
-      line: { tension: 0.3, borderWidth: 2.5 }
-    }
-  };
-
-  const combinedOptions: ChartOptions<'line'> = {
-    ...baseChartOptions,
-    plugins: {
-      ...baseChartOptions.plugins,
-      title: { display: true, text: 'Energy and Precipitation Climatologies', font: { size: 14, weight: 'bold' }, padding: { bottom: 12 } }
+      legend: { display: false },
+      title: {
+        display: true,
+        text: title,
+        color: textColor,
+        font: { size: 14, weight: 'bold' },
+      },
+      tooltip: {
+        callbacks: {
+          label: context => `${number(Number(context.raw), 0)} ${unit}`,
+        },
+      },
     },
     scales: {
-      y: { position: 'left', title: { display: true, text: 'Solar (kWh/m\u00b2/month)', font: { size: 11 } } },
-      y1: { position: 'right', title: { display: true, text: precipMonthlyUnitText, font: { size: 11 } }, grid: { drawOnChartArea: false } }
-    }
-  } as ChartOptions<'line'>;
-
-  const combinedData = {
-    labels: months,
-    datasets: [
-      {
-        label: 'Solar',
-        data: solarDataMonthlyKwh,
-        borderColor: 'rgba(59,130,246,1)',
-        backgroundColor: 'rgba(59,130,246,0.1)',
-        fill: true,
-        yAxisID: 'y'
+      x: {
+        grid: { display: false },
+        ticks: { color: tickColor },
       },
-      {
-        label: 'Precip',
-        data: displayPrecipMonthly,
-        borderColor: 'rgba(16,185,129,1)',
-        backgroundColor: 'rgba(16,185,129,0.1)',
-        fill: true,
-        yAxisID: 'y1'
-      }
-    ]
-  };
-
-  const baseWaterCollectionData = units === 'imperial'
-    ? precipData.map(v => (v * areaSqm * 0.264172) * 0.62)
-    : precipData.map(v => (v * areaSqm) * 0.62);
-
-  const energyDataKwhPerDay = solarData.map(v => v * MJ_TO_KWH * areaSqm * panelEfficiency * roofCoverage);
-  const energyDataAdjusted = energyDataKwhPerDay.map((val, i) => val * daysInMonth[i]);
-  const waterDataAdjusted = baseWaterCollectionData.map(v => v * waterEfficiency);
-
-  const areaOptions: ChartOptions<'line'> = {
-    ...baseChartOptions,
-    plugins: {
-      ...baseChartOptions.plugins,
-      title: { display: true, text: 'Potential Capture above Roof', font: { size: 14, weight: 'bold' }, padding: { bottom: 12 } }
+      y: {
+        beginAtZero: true,
+        grid: { color: isDark ? 'rgba(156, 163, 175, 0.18)' : 'rgba(107, 114, 128, 0.15)' },
+        ticks: {
+          color: tickColor,
+          callback: value => number(Number(value), 0),
+        },
+        title: {
+          display: true,
+          text: unit,
+          color: tickColor,
+        },
+      },
     },
-    scales: {
-      y: { position: 'left', title: { display: true, text: 'Energy (kWh/month)', font: { size: 11 } } },
-      y1: { position: 'right', title: { display: true, text: waterUnitText, font: { size: 11 } }, grid: { drawOnChartArea: false } }
-    }
-  } as ChartOptions<'line'>;
+  };
+};
 
-  const areaData = {
-    labels: months,
+export default function ReportDownload({
+  address,
+  areaSqm,
+  location,
+  assumptions,
+  results,
+}: ReportDownloadProps) {
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [isDark, setIsDark] = useState(false);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const syncTheme = () => setIsDark(root.classList.contains('dark'));
+    syncTheme();
+    const observer = new MutationObserver(syncTheme);
+    observer.observe(root, { attributes: true, attributeFilter: ['class'] });
+    return () => observer.disconnect();
+  }, []);
+
+  const sqft = areaSqm * 10.7639104167;
+  const rainGallons = results.annualRainwaterLiters * 0.264172052;
+  const solarMethodLabel =
+    results.solarMethod === 'pysam-pvwatts-v8'
+      ? 'PySAM PVWatts V8 with hourly NASA POWER weather'
+      : 'NASA POWER monthly screening model';
+  const solarProvenance = results.solarSource
+    ? `Mean of hourly ${results.solarSource.model} ${results.solarSource.version} `
+      + `simulations for ${yearList(results.solarSource.years)} using `
+      + `${results.solarSource.weather} (${results.solarSource.timeStandard})`
+    : `${solarMethodLabel}, ${results.climateSource.period}`;
+
+  const solarData = {
+    labels: [...MONTHS],
     datasets: [
       {
-        label: 'Energy (kWh/month)',
-        data: energyDataAdjusted,
-        borderColor: 'rgba(59,130,246,0.8)',
-        backgroundColor: 'rgba(59,130,246,0.08)',
-        fill: true,
-        yAxisID: 'y'
+        data: results.monthlySolarKwh,
+        backgroundColor: '#2563eb',
+        borderRadius: 3,
       },
-      {
-        label: units === 'imperial' ? 'Water (gal/day)' : 'Water (L/day)',
-        data: waterDataAdjusted,
-        borderColor: 'rgba(16,185,129,0.8)',
-        backgroundColor: 'rgba(16,185,129,0.08)',
-        fill: true,
-        yAxisID: 'y1'
-      }
-    ]
+    ],
   };
 
-  const harvestingOptions: ChartOptions<'line'> = {
-    ...baseChartOptions,
-    plugins: {
-      ...baseChartOptions.plugins,
-      title: { display: true, text: 'Non-Potable Water Harvesting Performance', font: { size: 14, weight: 'bold' }, padding: { bottom: 12 } }
-    },
-    scales: {
-      y: { position: 'left', title: { display: true, text: units === 'imperial' ? 'Captured (gal/day avg)' : 'Captured (L/day avg)', font: { size: 11 } } },
-      y1: { position: 'right', title: { display: true, text: 'Usage Coverage (%)', font: { size: 11 } }, grid: { drawOnChartArea: false }, min: 0, max: 100 }
-    }
-  } as ChartOptions<'line'>;
-
-  const harvestingData = {
-    labels: months,
+  const waterData = {
+    labels: [...MONTHS],
     datasets: [
       {
-        label: units === 'imperial' ? 'Captured (gal/day)' : 'Captured (L/day)',
-        data: monthlyAvgCaptured,
-        borderColor: 'rgba(16,185,129,1)',
-        backgroundColor: 'rgba(16,185,129,0.1)',
-        fill: true,
-        yAxisID: 'y'
+        data: results.monthlyRainwaterLiters,
+        backgroundColor: '#059669',
+        borderRadius: 3,
       },
-      {
-        label: 'Coverage (%)',
-        data: monthlyAvgCoverage,
-        borderColor: 'rgba(251,146,60,1)',
-        backgroundColor: 'rgba(251,146,60,0.1)',
-        fill: true,
-        yAxisID: 'y1'
-      }
-    ]
+    ],
   };
-
-  const formattedAreaText = units === 'imperial'
-    ? `${(areaSqm * 10.7639).toLocaleString(undefined, { maximumFractionDigits: 1 })} ft\u00b2`
-    : `${areaSqm.toLocaleString(undefined, { maximumFractionDigits: 1 })} m\u00b2`;
 
   const downloadPDF = async () => {
-    if (!chartsRef.current) return;
+    setIsGenerating(true);
+    setPdfError(null);
+
     try {
-      const doc = new jsPDF('p', 'mm', 'letter');
+      const { jsPDF } = await import('jspdf');
+      const doc = new jsPDF({ unit: 'mm', format: 'letter' });
+      const pageWidth = doc.internal.pageSize.getWidth();
       const pageHeight = doc.internal.pageSize.getHeight();
-      const usableWidth = 190;
-      let currentY = 10;
+      const margin = 16;
+      const contentWidth = pageWidth - margin * 2;
+      let y = 18;
 
-      try {
-        const logoResponse = await fetch('/@roofm2_logo.svg');
-        if (logoResponse.ok) {
-          const logoSvg = await logoResponse.text();
-          const logoDataUrl = `data:image/svg+xml;base64,${btoa(logoSvg)}`;
-          doc.addImage(logoDataUrl, 'SVG', 10, currentY, 40, 15);
-          currentY += 20;
-        } else { currentY += 5; }
-      } catch { currentY += 5; }
-
-      doc.setFontSize(16);
-      doc.text(`Roofm\u00b2 Report for ${address}`, 10, currentY + 5);
-      const formattedDate = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
-      doc.text(formattedDate, 10, currentY + 13);
-      currentY += 20;
-
-      const spaceAfterHeader = pageHeight - currentY - 10;
-      const maxMapHeight = spaceAfterHeader * 0.5;
-
-      if (mapImageDataUrl) {
-        try {
-          const img = new Image();
-          img.src = mapImageDataUrl;
-          await img.decode();
-          let finalMapWidth = usableWidth;
-          let imgHeight = (img.height * finalMapWidth) / img.width;
-          if (imgHeight > maxMapHeight) {
-            imgHeight = maxMapHeight;
-            finalMapWidth = (img.width * imgHeight) / img.height;
-          }
-          const mapX = 10 + (usableWidth - finalMapWidth) / 2;
-          const mapY = currentY + 5;
-          doc.addImage(mapImageDataUrl, 'PNG', mapX, mapY, finalMapWidth, imgHeight);
-          currentY = mapY + imgHeight;
-          doc.setFontSize(12);
-          doc.text(`Roof Area: ${formattedAreaText}`, 10, currentY + 5);
-          doc.text(`Water Efficiency: ${(waterEfficiency * 100).toFixed(0)}%`, 10, currentY + 12);
-          doc.text(`Panel Efficiency: ${(panelEfficiency * 100).toFixed(0)}%`, 10, currentY + 19);
-          doc.text(`Coverage: ${(roofCoverage * 100).toFixed(0)}%`, 10, currentY + 26);
-          doc.text(`Storage: ${storageCapacity.toLocaleString()} ${units === 'imperial' ? 'gal' : 'L'}`, 10, currentY + 33);
-          doc.text(`Daily Usage: ${dailyUsage.toLocaleString()} ${units === 'imperial' ? 'gal' : 'L'}`, 10, currentY + 40);
-          currentY += 44;
-        } catch (e) {
-          console.error("Error adding map image to PDF:", e);
+      const ensureSpace = (height: number) => {
+        if (y + height > pageHeight - margin) {
+          doc.addPage();
+          y = margin;
         }
-      }
+      };
 
-      const canvas = await html2canvas(chartsRef.current);
-      const chartImgData = canvas.toDataURL('image/png');
-      const chartImg = new Image();
-      chartImg.src = chartImgData;
-      await chartImg.decode();
-      let finalChartWidth = usableWidth;
-      let chartImgHeight = (chartImg.height * finalChartWidth) / chartImg.width;
-      const remainingHeightForCharts = pageHeight - currentY - 10;
-      if (chartImgHeight > remainingHeightForCharts) {
-        chartImgHeight = remainingHeightForCharts;
-        finalChartWidth = (chartImg.width * chartImgHeight) / chartImg.height;
-      }
-      const chartX = 10 + (usableWidth - finalChartWidth) / 2;
-      const chartY = currentY + 5;
-      doc.addImage(chartImgData, 'PNG', chartX, chartY, finalChartWidth, chartImgHeight);
+      const writeWrapped = (text: string, size = 10, gap = 5) => {
+        doc.setFontSize(size);
+        const lines = doc.splitTextToSize(text, contentWidth);
+        ensureSpace(lines.length * gap + 2);
+        doc.text(lines, margin, y);
+        y += lines.length * gap + 2;
+      };
 
-      try {
-        const logoResponse = await fetch('/@roofm2_logo.svg');
-        if (logoResponse.ok) {
-          const svgText = await logoResponse.text();
-          const svgBase64 = btoa(unescape(encodeURIComponent(svgText)));
-          const img = new Image();
-          img.src = `data:image/svg+xml;base64,${svgBase64}`;
-          await img.decode();
-          const offCanvas = document.createElement('canvas');
-          offCanvas.width = img.width;
-          offCanvas.height = img.height;
-          const ctx = offCanvas.getContext('2d');
-          if (ctx) {
-            ctx.drawImage(img, 0, 0);
-            const pngDataUrl = offCanvas.toDataURL('image/png');
-            const logoSize = 15;
-            const logoX = doc.internal.pageSize.getWidth() - logoSize - 10;
-            const logoY = doc.internal.pageSize.getHeight() - logoSize - 10;
-            doc.addImage(pngDataUrl, 'PNG', logoX, logoY, logoSize, logoSize);
-          }
+      doc.setProperties({
+        title: `Roofm2 planning estimate - ${address}`,
+        subject: 'Solar generation and rainwater collection screening estimate',
+        author: 'Roofm2',
+      });
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(20);
+      doc.text('Roofm2 planning estimate', margin, y);
+      y += 9;
+      doc.setFont('helvetica', 'normal');
+      writeWrapped(address, 11);
+      writeWrapped(
+        `Generated ${new Date().toLocaleDateString()} | ${location.lat.toFixed(5)}, ${location.lng.toFixed(5)}`,
+        8
+      );
+
+      doc.setDrawColor(210);
+      doc.line(margin, y, pageWidth - margin, y);
+      y += 8;
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(12);
+      doc.text('Annual summary', margin, y);
+      y += 7;
+      doc.setFont('helvetica', 'normal');
+      writeWrapped(`Horizontal roof area: ${number(areaSqm, 1)} m2 (${number(sqft, 0)} ft2)`);
+      writeWrapped(`Estimated solar system size: ${number(results.capacityKw, 1)} kW DC`);
+      writeWrapped(`Estimated solar generation: ${number(results.annualSolarKwh)} kWh/year`);
+      if (results.capacityFactorPercent !== undefined) {
+        writeWrapped(`Modeled AC capacity factor: ${number(results.capacityFactorPercent, 1)}%`);
+      }
+      writeWrapped(
+        `Potential rainwater collection: ${number(results.annualRainwaterLiters)} L/year (${number(rainGallons)} gal/year)`
+      );
+
+      y += 2;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(12);
+      doc.text('Assumptions', margin, y);
+      y += 7;
+      doc.setFont('helvetica', 'normal');
+      writeWrapped(
+        `Roof tilt ${assumptions.tiltDeg} deg | azimuth ${assumptions.azimuthDeg} deg | panel coverage ${number(assumptions.panelCoverage * 100)}% | module efficiency ${number(assumptions.moduleEfficiency * 100)}% | system losses ${assumptions.lossesPercent}% | rainwater collection efficiency ${number(assumptions.runoffEfficiency * 100)}%`
+      );
+
+      y += 2;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(12);
+      doc.text('Monthly estimates', margin, y);
+      y += 7;
+
+      const widths = [30, 55, 62];
+      const rowHeight = 7;
+      const drawRow = (cells: string[], header = false) => {
+        ensureSpace(rowHeight);
+        if (header) {
+          doc.setFillColor(238, 242, 255);
+          doc.rect(margin, y - 5, widths.reduce((sum, width) => sum + width, 0), rowHeight, 'F');
+          doc.setFont('helvetica', 'bold');
+        } else {
+          doc.setFont('helvetica', 'normal');
         }
-      } catch (error) {
-        console.warn('Error adding footer logo:', error);
-      }
+        doc.setFontSize(9);
+        let x = margin + 2;
+        cells.forEach((cell, index) => {
+          doc.text(cell, x, y);
+          x += widths[index];
+        });
+        y += rowHeight;
+      };
 
-      doc.save('roof_report.pdf');
-    } catch (error) {
-      console.error('Error generating PDF:', error);
-      alert('Failed to generate PDF. Please try again.');
+      drawRow(['Month', 'Solar (kWh)', 'Rainwater (L)'], true);
+      MONTHS.forEach((month, index) => {
+        drawRow([
+          month,
+          number(results.monthlySolarKwh[index]),
+          number(results.monthlyRainwaterLiters[index]),
+        ]);
+      });
+
+      y += 4;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(12);
+      doc.text('Method and limitations', margin, y);
+      y += 7;
+      doc.setFont('helvetica', 'normal');
+      writeWrapped(
+        `Solar method: ${solarProvenance}. Rainwater climate: ${results.climateSource.name}, ${results.climateSource.period}. Rainwater is gross collection potential before storage, demand, first-flush diversion, or local water-quality requirements.`
+      );
+      if (results.solarWarning) {
+        writeWrapped(`Fallback solar estimate: ${results.solarWarning}`, 9);
+      }
+      writeWrapped(
+        'This is an early planning estimate, not an engineering design, structural assessment, utility quote, or guarantee. Verify the suggested outline, roof condition, shading, equipment layout, permits, and local requirements with qualified professionals.',
+        9
+      );
+
+      const safeName = address
+        .replace(/[^a-z0-9]+/gi, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 60)
+        .toLowerCase();
+      doc.save(`roofm2-${safeName || 'estimate'}.pdf`);
+    } catch {
+      setPdfError('The PDF could not be generated. Please try again.');
+    } finally {
+      setIsGenerating(false);
     }
   };
 
   return (
-    <div ref={containerRef} className="space-y-8">
-      {/* Charts */}
-      <div ref={chartsRef} className="space-y-8">
-        <div className="card p-6">
-          <div className="h-64 sm:h-80 md:h-96">
-            <Line options={combinedOptions} data={combinedData} />
-          </div>
-        </div>
-        <div className="card p-6">
-          <div className="h-64 sm:h-80 md:h-96">
-            <Line options={areaOptions} data={areaData} />
-          </div>
-        </div>
-        <div className="card p-6">
-          <div className="h-64 sm:h-80 md:h-96">
-            <Line options={harvestingOptions} data={harvestingData} />
-          </div>
-        </div>
-      </div>
-
-      {/* Sliders */}
-      <div className="card p-6 sm:p-8">
-        <h3 className="text-sm font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-6 text-center">
-          Adjustment Factors
-        </h3>
-        <div className="max-w-lg mx-auto space-y-6">
-          {/* Water Efficiency */}
-          <div>
-            <div className="flex justify-between items-center mb-2">
-              <label htmlFor="waterEfficiency" className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                Water Collection Efficiency
-              </label>
-              <span className="text-sm font-bold text-accent-500">{(waterEfficiency * 100).toFixed(0)}%</span>
-            </div>
-            <div className="flex items-center gap-3">
-              <span className="text-xs text-gray-400 w-8">75%</span>
-              <input id="waterEfficiency" type="range" min="0.75" max="0.9" step="0.01"
-                value={waterEfficiency} onChange={(e) => setWaterEfficiency(parseFloat(e.target.value))}
-                className="slider accent-accent-500" />
-              <span className="text-xs text-gray-400 w-8">90%</span>
-            </div>
-          </div>
-          {/* Panel Efficiency */}
-          <div>
-            <div className="flex justify-between items-center mb-2">
-              <label htmlFor="panelEfficiency" className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                Solar Panel Efficiency
-              </label>
-              <span className="text-sm font-bold text-primary-500">{(panelEfficiency * 100).toFixed(0)}%</span>
-            </div>
-            <div className="flex items-center gap-3">
-              <span className="text-xs text-gray-400 w-8">15%</span>
-              <input id="panelEfficiency" type="range" min="0.15" max="0.25" step="0.01"
-                value={panelEfficiency} onChange={(e) => setPanelEfficiency(parseFloat(e.target.value))}
-                className="slider accent-primary-500" />
-              <span className="text-xs text-gray-400 w-8">25%</span>
-            </div>
-          </div>
-          {/* Roof Coverage */}
-          <div>
-            <div className="flex justify-between items-center mb-2">
-              <label htmlFor="roofCoverage" className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                Roof Coverage by Panels
-              </label>
-              <span className="text-sm font-bold text-gray-600 dark:text-gray-300">{(roofCoverage * 100).toFixed(0)}%</span>
-            </div>
-            <div className="flex items-center gap-3">
-              <span className="text-xs text-gray-400 w-8">40%</span>
-              <input id="roofCoverage" type="range" min="0.4" max="0.8" step="0.01"
-                value={roofCoverage} onChange={(e) => setRoofCoverage(parseFloat(e.target.value))}
-                className="slider accent-gray-500" />
-              <span className="text-xs text-gray-400 w-8">80%</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Harvesting Plan */}
-      <div className="card p-6 sm:p-8">
-        <h3 className="text-sm font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-2 text-center">
-          Your Harvesting Plan
-        </h3>
-        <p className="text-sm text-gray-500 dark:text-gray-400 text-center mb-6">
-          Model non-potable water harvesting with storage capacity and daily usage
+    <section
+      className="space-y-5"
+      aria-labelledby="results-heading"
+      data-testid="estimate-results"
+    >
+      <div>
+        <p className="text-sm font-medium text-primary-700 dark:text-primary-300">
+          {results.solarMethod === 'screening' ? 'Fallback planning estimate' : 'Planning estimate'}
         </p>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 max-w-lg mx-auto">
-          <div>
-            <label htmlFor="storageCapacity" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-              Storage Capacity ({units === 'imperial' ? 'gal' : 'L'})
-            </label>
-            <input id="storageCapacity" type="number" min="0"
-              value={storageCapacity} onChange={(e) => setStorageCapacity(Math.max(0, parseInt(e.target.value) || 0))}
-              className="input-field"
-              placeholder={units === 'imperial' ? 'e.g., 100' : 'e.g., 400'} />
+        <h2
+          id="results-heading"
+          ref={headingRef}
+          tabIndex={-1}
+          className="text-2xl font-semibold tracking-tight text-gray-900 outline-none dark:text-white"
+        >
+          Potential at this roof
+        </h2>
+        <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">{address}</p>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-3">
+        <div className="card p-5">
+          <p className="text-sm text-gray-600 dark:text-gray-300">Solar system</p>
+          <p className="mt-1 text-2xl font-semibold text-gray-900 dark:text-white">
+            {number(results.capacityKw, 1)} kW
+          </p>
+          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Estimated DC nameplate</p>
+        </div>
+        <div className="card p-5">
+          <p className="text-sm text-gray-600 dark:text-gray-300">Solar generation</p>
+          <p className="mt-1 text-2xl font-semibold text-gray-900 dark:text-white">
+            {number(results.annualSolarKwh)} kWh
+          </p>
+          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Estimated per year</p>
+        </div>
+        <div className="card p-5">
+          <p className="text-sm text-gray-600 dark:text-gray-300">Rainwater potential</p>
+          <p className="mt-1 text-2xl font-semibold text-gray-900 dark:text-white">
+            {number(results.annualRainwaterLiters)} L
+          </p>
+          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            {number(rainGallons)} gal/year
+          </p>
+        </div>
+      </div>
+
+      <div className="rounded-lg border border-gray-200 bg-white p-4 text-sm text-gray-700 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200">
+        <p>
+          Solar: <strong>{solarProvenance}</strong>. Rainwater climate:{' '}
+          {results.climateSource.name}, {results.climateSource.period}.
+        </p>
+        {results.solarWarning && (
+          <p role="status" className="mt-2 text-amber-700 dark:text-amber-300">
+            <strong>Fallback solar estimate:</strong> {results.solarWarning}
+          </p>
+        )}
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="card p-4">
+          <div className="h-72">
+            <Bar options={chartOptions('Monthly solar generation', 'kWh', isDark)} data={solarData} />
           </div>
-          <div>
-            <label htmlFor="dailyUsage" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-              Daily Usage ({units === 'imperial' ? 'gal' : 'L'})
-            </label>
-            <input id="dailyUsage" type="number" min="0"
-              value={dailyUsage} onChange={(e) => setDailyUsage(Math.max(0, parseInt(e.target.value) || 0))}
-              className="input-field"
-              placeholder={units === 'imperial' ? 'e.g., 80' : 'e.g., 300'} />
+        </div>
+        <div className="card p-4">
+          <div className="h-72">
+            <Bar
+              options={chartOptions('Monthly rainwater potential', 'liters', isDark)}
+              data={waterData}
+            />
           </div>
         </div>
       </div>
 
-      {/* Download Button */}
-      <button onClick={downloadPDF} className="btn-primary w-full py-4 text-base flex items-center justify-center gap-2">
-        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-        </svg>
-        Save Report as PDF
-      </button>
-    </div>
+      <details className="card group">
+        <summary className="cursor-pointer px-5 py-4 font-medium text-gray-800 dark:text-gray-100">
+          Accessible monthly data
+        </summary>
+        <div className="overflow-x-auto border-t border-gray-100 dark:border-gray-700">
+          <table className="w-full text-left text-sm">
+            <thead className="bg-gray-50 text-gray-600 dark:bg-gray-900/40 dark:text-gray-300">
+              <tr>
+                <th className="px-5 py-3 font-medium">Month</th>
+                <th className="px-5 py-3 font-medium">Solar (kWh)</th>
+                <th className="px-5 py-3 font-medium">Rainwater (L)</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
+              {MONTHS.map((month, index) => (
+                <tr key={month}>
+                  <th className="px-5 py-3 font-medium text-gray-800 dark:text-gray-100">{month}</th>
+                  <td className="px-5 py-3">{number(results.monthlySolarKwh[index])}</td>
+                  <td className="px-5 py-3">{number(results.monthlyRainwaterLiters[index])}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
+
+      <div className="flex flex-col items-start justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 p-4 sm:flex-row sm:items-center dark:border-gray-700 dark:bg-gray-800/60">
+        <p className="max-w-2xl text-xs leading-5 text-gray-600 dark:text-gray-300">
+          Planning estimate only. Verify roof geometry, shading, structural capacity, equipment layout,
+          local permits, and water-quality requirements before making a decision.
+        </p>
+        <button
+          type="button"
+          onClick={downloadPDF}
+          disabled={isGenerating}
+          className="btn-primary shrink-0 disabled:cursor-wait disabled:opacity-60"
+        >
+          {isGenerating ? 'Creating PDF…' : 'Download PDF'}
+        </button>
+      </div>
+      {pdfError && (
+        <p role="alert" className="text-sm text-red-700 dark:text-red-300">
+          {pdfError}
+        </p>
+      )}
+    </section>
   );
 }

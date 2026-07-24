@@ -1,163 +1,186 @@
 'use client';
-import { useState, useRef, useEffect, useCallback } from 'react';
+
+import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
+
+interface AddressResult {
+  label: string;
+  lat: number;
+  lng: number;
+}
 
 interface AddressAutocompleteProps {
   onPlaceSelected: (coords: { lat: number; lng: number }, address: string) => void;
   extraButton?: React.ReactNode;
 }
 
-interface NominatimResult {
-  display_name: string;
-  lat: string;
-  lon: string;
-  address?: {
-    house_number?: string;
-    road?: string;
-    city?: string;
-    town?: string;
-    village?: string;
-    state?: string;
-    postcode?: string;
-    country?: string;
-  };
-}
-
-function formatAddress(r: NominatimResult): string {
-  const a = r.address;
-  if (!a) return r.display_name;
-  const parts: string[] = [];
-  if (a.house_number && a.road) parts.push(`${a.house_number} ${a.road}`);
-  else if (a.road) parts.push(a.road);
-  const city = a.city || a.town || a.village;
-  if (city) parts.push(city);
-  if (a.state) parts.push(a.state);
-  if (a.postcode) parts.push(a.postcode);
-  return parts.length > 0 ? parts.join(', ') : r.display_name;
-}
-
-export default function AddressAutocomplete({ onPlaceSelected, extraButton }: AddressAutocompleteProps) {
+export default function AddressAutocomplete({
+  onPlaceSelected,
+  extraButton,
+}: AddressAutocompleteProps) {
   const [query, setQuery] = useState('');
-  const [results, setResults] = useState<NominatimResult[]>([]);
-  const [isOpen, setIsOpen] = useState(false);
+  const [results, setResults] = useState<AddressResult[]>([]);
+  const [activeIndex, setActiveIndex] = useState(-1);
   const [isLoading, setIsLoading] = useState(false);
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const handleClick = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false);
+    const closeResults = (event: PointerEvent) => {
+      if (!containerRef.current?.contains(event.target as Node)) {
+        setResults([]);
+        setActiveIndex(-1);
       }
     };
-    document.addEventListener('mousedown', handleClick);
-    return () => document.removeEventListener('mousedown', handleClick);
+    document.addEventListener('pointerdown', closeResults);
+    return () => {
+      document.removeEventListener('pointerdown', closeResults);
+      abortRef.current?.abort();
+    };
   }, []);
 
-  const searchAddress = useCallback(async (q: string) => {
-    if (q.length < 3) {
+  const selectResult = (result: AddressResult) => {
+    setQuery(result.label);
+    setResults([]);
+    setActiveIndex(-1);
+    setMessage(null);
+    onPlaceSelected({ lat: result.lat, lng: result.lng }, result.label);
+  };
+
+  const searchAddress = async (event?: FormEvent) => {
+    event?.preventDefault();
+    const trimmedQuery = query.trim();
+
+    if (trimmedQuery.length < 3) {
       setResults([]);
-      setIsOpen(false);
+      setMessage('Enter at least three characters.');
       return;
     }
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setIsLoading(true);
+    setMessage(null);
+    setActiveIndex(-1);
+
     try {
-      const res = await fetch(
-        `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q)}&limit=5&addressdetails=1&countrycodes=us`,
-        { headers: { 'Accept-Language': 'en' } }
-      );
-      const data: NominatimResult[] = await res.json();
-      setResults(data);
-      setIsOpen(data.length > 0);
-    } catch (err) {
-      console.error('Geocoding error:', err);
+      const response = await fetch(`/api/geocode?q=${encodeURIComponent(trimmedQuery)}`, {
+        signal: controller.signal,
+      });
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || 'Address search is temporarily unavailable.');
+      }
+
+      const nextResults = Array.isArray(data.results) ? data.results : [];
+      setResults(nextResults);
+      if (nextResults.length === 0) {
+        setMessage('No matching addresses found. Try adding a city or ZIP code.');
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
       setResults([]);
+      setMessage(error instanceof Error ? error.message : 'Address search failed.');
     } finally {
-      setIsLoading(false);
+      if (abortRef.current === controller) {
+        setIsLoading(false);
+      }
     }
-  }, []);
-
-  const handleChange = (value: string) => {
-    setQuery(value);
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => searchAddress(value), 300);
   };
 
-  const handleSelect = (result: NominatimResult) => {
-    const label = formatAddress(result);
-    setQuery(label);
-    setIsOpen(false);
-    setResults([]);
-    onPlaceSelected(
-      { lat: parseFloat(result.lat), lng: parseFloat(result.lon) },
-      label
-    );
-  };
+  const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (results.length === 0) return;
 
-  const handleSearch = () => {
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    searchAddress(query);
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setActiveIndex(index => Math.min(index + 1, results.length - 1));
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setActiveIndex(index => Math.max(index - 1, 0));
+    } else if (event.key === 'Escape') {
+      setResults([]);
+      setActiveIndex(-1);
+    } else if (event.key === 'Enter' && activeIndex >= 0) {
+      event.preventDefault();
+      selectResult(results[activeIndex]);
+    }
   };
 
   return (
-    <div ref={containerRef} className="relative">
-      <div className="flex gap-2">
-        <div className="relative flex-1">
+    <div ref={containerRef}>
+      <form
+        onSubmit={searchAddress}
+        className="flex flex-col gap-2 sm:flex-row"
+        role="search"
+      >
+        <div className="relative min-w-0 flex-1">
+          <label htmlFor="address-search" className="sr-only">
+            Property address
+          </label>
           <input
-            type="text"
+            id="address-search"
+            type="search"
+            role="combobox"
             value={query}
-            onChange={e => handleChange(e.target.value)}
-            onKeyDown={e => e.key === 'Enter' && handleSearch()}
-            placeholder="Search for an address..."
-            className="input-field pr-9"
+            onChange={event => {
+              setQuery(event.target.value);
+              setResults([]);
+              setMessage(null);
+            }}
+            onKeyDown={handleInputKeyDown}
+            placeholder="Enter a US address"
+            autoComplete="street-address"
+            aria-expanded={results.length > 0}
+            aria-autocomplete="list"
+            aria-controls="address-results"
+            aria-activedescendant={activeIndex >= 0 ? `address-result-${activeIndex}` : undefined}
+            className="input-field"
           />
-          {query && (
-            <button
-              type="button"
-              onClick={() => { setQuery(''); setResults([]); setIsOpen(false); }}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
-              aria-label="Clear search"
+
+          {results.length > 0 && (
+            <ul
+              id="address-results"
+              role="listbox"
+              aria-label="Address search results"
+              className="absolute z-[10000] mt-1 max-h-64 w-full overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-lg dark:border-gray-700 dark:bg-gray-800"
             >
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
+              {results.map((result, index) => (
+                <li
+                  id={`address-result-${index}`}
+                  key={`${result.lat}-${result.lng}-${result.label}`}
+                  role="option"
+                  aria-selected={activeIndex === index}
+                >
+                  <button
+                    type="button"
+                    onClick={() => selectResult(result)}
+                    className={`w-full border-b border-gray-100 px-4 py-3 text-left text-sm text-gray-700 last:border-0 hover:bg-primary-50 dark:border-gray-700 dark:text-gray-200 dark:hover:bg-gray-700 ${
+                      activeIndex === index ? 'bg-primary-50 dark:bg-gray-700' : ''
+                    }`}
+                  >
+                    {result.label}
+                  </button>
+                </li>
+              ))}
+            </ul>
           )}
         </div>
+
         <button
-          type="button"
-          onClick={handleSearch}
-          className="px-4 bg-primary-600 hover:bg-primary-700 text-white rounded-lg shadow-sm transition-colors flex items-center justify-center"
-          aria-label="Search"
+          type="submit"
+          disabled={isLoading}
+          className="btn-primary min-h-11 min-w-24 disabled:cursor-wait disabled:opacity-60"
         >
-          {isLoading ? (
-            <svg className="animate-spin h-5 w-5" viewBox="0 0 24 24">
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-            </svg>
-          ) : (
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-            </svg>
-          )}
+          {isLoading ? 'Searching…' : 'Search'}
         </button>
         {extraButton}
-      </div>
+      </form>
 
-      {isOpen && results.length > 0 && (
-        <ul className="absolute z-[10000] w-full mt-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-lg max-h-60 overflow-y-auto">
-          {results.map((r, i) => (
-            <li key={i}>
-              <button
-                type="button"
-                onClick={() => handleSelect(r)}
-                className="w-full text-left px-4 py-3 text-sm text-gray-700 dark:text-gray-200 hover:bg-primary-50 dark:hover:bg-gray-700 transition-colors border-b border-gray-100 dark:border-gray-700 last:border-0"
-              >
-                {formatAddress(r)}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+      <div className="mt-1 min-h-5 text-sm text-gray-600 dark:text-gray-300" aria-live="polite">
+        {message}
+      </div>
     </div>
   );
 }
