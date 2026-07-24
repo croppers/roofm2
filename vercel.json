@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/solar.py": {
+      "maxDuration": 60,
+      "excludeFiles": "{.next/**,node_modules/**,output/**,.playwright-cli/**,app/**,components/**,pages/**,public/**,tests/**,utils/**,**/*.test.ts}"
+    }
+  }
+}

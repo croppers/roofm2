@@ -1,79 +1,105 @@
-# Roofm² Estimator
+# Roofm²
 
-Roofm² Estimator is a full-stack web application to help homeowners and installers estimate the square footage of their roof and fetch climatological data (solar radiation & precipitation) to calculate potential solar energy production and rainwater harvesting volumes.
+Roofm² is a streamlined planning tool for measuring a roof from satellite imagery and estimating:
 
-## Key Features
+- horizontal roof area;
+- likely rooftop solar capacity and monthly generation; and
+- monthly and annual rainwater collection potential.
 
-• Interactive Google Maps satellite view with a polygon drawing tool for outlining your roof
-• Live area calculation in metric (m²) or imperial (ft²) units based on drawn outline
-• Automatic fetch of NASA POWER climatology data (monthly solar & rainfall) for your location
-• Dual-axis charts showing monthly solar radiation and precipitation climatologies
-• Adjusted charts projecting monthly energy (kW/day) and water (L/day) potential based on your roof area
-• Download a styled PDF report including your roof outline, climate charts, and summary
+The full workflow runs on one page: search for an address, verify or draw the roof, review the assumptions, calculate, and download a PDF.
 
-## Tech Stack
+## Quick start
 
-- **Next.js** (App Router, React + TypeScript)
-- **Google Maps JavaScript API** + Drawing Library
-- **turf.js** for geospatial area calculations
-- **NASA POWER API** for climatology data
-- **Chart.js** & `react-chartjs-2` for interactive charts
-- **jsPDF** + `html2canvas` for PDF generation
-- **Tailwind CSS** for styling
-
-## Prerequisites
-
-- Node.js v18+ and npm/yarn
-- A Google Maps API Key (with Maps JavaScript API & Places enabled)
-- (Optional) NASA POWER API configuration — no key required for public endpoints
-
-## Environment Variables
-
-Create a `.env.local` file in the project root (this file is git-ignored) with the following:
-
-```
-NEXT_PUBLIC_GOOGLE_MAPS_API_KEY=YOUR_GOOGLE_MAPS_KEY
-CLIMATE_API_URL=https://power.larc.nasa.gov/api/temporal/climatology/point
-# If your climatology provider requires a key:
-# CLIMATE_API_KEY=YOUR_CLIMATE_API_KEY
-```
-
-Never commit your `.env.local` — keep API keys secure.
-
-## Setup & Development
+Requirements: Node.js 22, npm, and Python 3.13. `nvm use` will read the
+included `.nvmrc`.
 
 ```bash
-git clone https://github.com/your-username/roofm2.git
-cd roofm2
-npm install
-# or yarn install
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+npm ci
 npm run dev
 ```
 
-Open `http://localhost:3000` in your browser to start drawing and analyzing your roof.
+Open [http://localhost:3000](http://localhost:3000). The development command starts
+both Next.js and the local Python solar function. No API key is required.
+
+## Environment variables
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `ROOFM2_CONTACT_EMAIL` | No | Contact included in the server-side Nominatim user agent. |
+| `CLIMATE_API_URL` | No | Override the official NASA POWER climatology endpoint. |
+| `NOMINATIM_API_URL` | No | Override the OpenStreetMap Nominatim search endpoint. |
+| `OVERPASS_API_URL` | No | Override the OpenStreetMap Overpass endpoint. |
+
+Never commit `.env.local` or API keys.
+
+## How the estimate works
+
+- **Map and area:** Leaflet displays Esri World Imagery. A user-drawn or suggested OpenStreetMap building polygon is measured geodesically with Turf. The result is horizontal plan-view area, not sloped surface area.
+- **Solar:** The app estimates DC capacity from roof area, tilt, usable coverage, and module efficiency. An open-source PySAM function runs the PVWatts V8 model locally against hourly NASA POWER irradiance, temperature, and wind data. It runs the fixed 2021–2023 weather years independently and returns their mean monthly AC production, making results reproducible while reducing dependence on one unusual year.
+- **Rainwater:** NASA POWER monthly precipitation climatology is converted deterministically using `liters = mm/day × days × plan area m² × collection efficiency`.
+- **Report:** jsPDF creates a text-and-table report locally in the browser. The address is not stored by this project.
+
+If hourly weather or the Python model is unavailable, the interface clearly labels a
+lower-detail monthly horizontal-irradiance fallback. Defaults are editable and
+disclosed in the interface. Solar generation, rainwater volume, and the suggested
+building outline are planning estimates—not engineering designs, quotes, or
+guarantees. Detailed shade, obstructions, structural suitability, equipment layout,
+permitting, and utility interconnection are outside the model.
+
+## External services and responsible use
+
+An explicit address search sends the query to this app’s server and then to
+Nominatim. Coordinates are sent to Overpass and NASA POWER when their respective
+features are used. The production calculation does not send requests to NREL.
+Shared OpenStreetMap and NASA services have usage limits; applications with material
+traffic should configure providers and caching that support their volume.
+
+Data and service attribution:
+
+- address and building data: © OpenStreetMap contributors;
+- imagery: Esri and the providers named in the map attribution;
+- climate: NASA POWER;
+- solar performance model: PySAM implementation of PVWatts V8.
+
+## Quality checks
+
+```bash
+npm run lint
+npm run typecheck
+npm test
+python -m unittest discover -s tests
+npm run build
+```
+
+Unit tests cover NASA POWER parsing, hourly PySAM execution, solar units,
+area-to-capacity conversion, deterministic rainwater calculation, invalid climate
+values, and polygon validation. CI runs the JavaScript and Python checks on pull
+requests and pushes.
+
+## Project structure
+
+```text
+app/                  Next.js page, metadata, and global styles
+api/                  Vercel Python solar function
+components/           Search, map, workflow, charts, and PDF report
+pages/api/            Server-side provider adapters
+solar_model/          NASA POWER parsing and PySAM PVWatts execution
+tests/                Python model tests
+utils/                Area and estimation formulas
+utils/server/         Shared API validation, timeout, and cache helpers
+```
 
 ## Deployment
 
-This application is optimized for deployment on Vercel:
+Vercel deploys the Next.js application and the root `api/solar.py` Python function
+from the same GitHub repository. Production is connected to the `main` branch and
+the custom `roofm2.com` domain. The pinned Python runtime and dependency versions
+are defined in `.python-version` and `requirements.txt`.
 
-1. Push your code to GitHub (private or public repository).
-2. In the Vercel dashboard, import the repository.
-3. Add the same environment variables in Vercel's Project Settings.
-4. Trigger a deployment by pushing to `main` (or your selected branch).
-5. Vercel will build and publish your site at `https://your-project.vercel.app`.
+## License
 
-## Security & Best Practices
-
-- API keys are never checked into source control.
-- `.env.local` is git-ignored (see `.gitignore`).
-- Audit dependencies and keep packages up to date.
-- Use HTTPS and environment variables for all secrets.
-
-## License & Contributions
-
-This project is open-source under the MIT License. Contributions and feedback are welcome via pull requests on GitHub.
-
-## Support the Project
-If you enjoy using Roofm² Estimator, consider buying me a coffee to keep development going! ☕️
-
-[![Buy Me A Coffee](https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png)](https://buymeacoffee.com/cropper)
+Open source under the MIT License. Contributions are welcome at
+[github.com/croppers/roofm2](https://github.com/croppers/roofm2).
