@@ -4,9 +4,11 @@ import {
   DAYS_IN_MONTH,
   DEFAULT_ASSUMPTIONS,
   MONTHS,
+  RESIDENTIAL_SOLAR_REFERENCE_KW,
   calculateFallbackSolarMonthly,
   calculateMonthlyRainwaterLiters,
   calculateSystemCapacityKw,
+  isAboveResidentialSolarReference,
   validateMonthlySeries,
   type EstimateAssumptions,
 } from './estimates';
@@ -25,7 +27,7 @@ describe('estimation constants', () => {
     expect(DEFAULT_ASSUMPTIONS).toEqual({
       tiltDeg: 20,
       azimuthDeg: 180,
-      panelCoverage: 0.6,
+      panelCoverage: 0.2,
       moduleEfficiency: 0.2,
       lossesPercent: 14,
       runoffEfficiency: 0.8,
@@ -67,7 +69,7 @@ describe('calculateSystemCapacityKw', () => {
       DEFAULT_ASSUMPTIONS.moduleEfficiency;
 
     expect(calculateSystemCapacityKw(100)).toBeCloseTo(expected, 10);
-    expect(calculateSystemCapacityKw(100)).toBeCloseTo(12.77013, 5);
+    expect(calculateSystemCapacityKw(100)).toBeCloseTo(4.25671, 5);
   });
 
   it('is exactly area × coverage × efficiency for a flat roof', () => {
@@ -76,7 +78,16 @@ describe('calculateSystemCapacityKw', () => {
       tiltDeg: 0,
     };
 
-    expect(calculateSystemCapacityKw(100, assumptions)).toBeCloseTo(12, 10);
+    expect(calculateSystemCapacityKw(100, assumptions)).toBeCloseTo(4, 10);
+  });
+
+  it('still supports verified high-coverage roofs as an explicit override', () => {
+    expect(
+      calculateSystemCapacityKw(100, {
+        ...DEFAULT_ASSUMPTIONS,
+        panelCoverage: 0.6,
+      }),
+    ).toBeCloseTo(12.77013, 5);
   });
 
   it('returns zero for zero roof area', () => {
@@ -114,14 +125,32 @@ describe('calculateSystemCapacityKw', () => {
   });
 });
 
+describe('isAboveResidentialSolarReference', () => {
+  it('uses the reference range as context rather than a capacity cap', () => {
+    expect(RESIDENTIAL_SOLAR_REFERENCE_KW).toEqual({ min: 6, max: 10 });
+    expect(isAboveResidentialSolarReference(10)).toBe(false);
+    expect(isAboveResidentialSolarReference(10.1)).toBe(true);
+    expect(isAboveResidentialSolarReference(100)).toBe(true);
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, -1])(
+    'rejects invalid capacity %s',
+    (capacityKw) => {
+      expect(() => isAboveResidentialSolarReference(capacityKw)).toThrow(
+        'capacityKw',
+      );
+    },
+  );
+});
+
 describe('calculateFallbackSolarMonthly', () => {
   it('uses NASA POWER GHI directly as kWh/m²/day', () => {
     const monthly = calculateFallbackSolarMonthly(twelve(5), 100);
 
-    // April: 5 kWh/m²/day × 30 days × 100 m² × 0.60 × 0.20 × 0.86.
-    expect(monthly[3]).toBeCloseTo(1548, 10);
+    // April: 5 kWh/m²/day × 30 days × 100 m² × 0.20 × 0.20 × 0.86.
+    expect(monthly[3]).toBeCloseTo(516, 10);
     expect(monthly.reduce((sum, value) => sum + value, 0)).toBeCloseTo(
-      18834,
+      6278,
       10,
     );
   });

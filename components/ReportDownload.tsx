@@ -13,7 +13,11 @@ import {
 } from 'chart.js';
 import type { ChartOptions } from 'chart.js';
 import type { EstimateAssumptions } from '../utils/estimates';
-import { MONTHS } from '../utils/estimates';
+import {
+  MONTHS,
+  RESIDENTIAL_SOLAR_REFERENCE_KW,
+  isAboveResidentialSolarReference,
+} from '../utils/estimates';
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, Title, Tooltip, Legend);
 
@@ -124,6 +128,10 @@ export default function ReportDownload({
 
   const sqft = areaSqm * 10.7639104167;
   const rainGallons = results.annualRainwaterLiters * 0.264172052;
+  const specificSolarYield =
+    results.capacityKw > 0 ? results.annualSolarKwh / results.capacityKw : 0;
+  const isAboveResidentialReference =
+    isAboveResidentialSolarReference(results.capacityKw);
   const solarMethodLabel =
     results.solarMethod === 'pysam-pvwatts-v8'
       ? 'PySAM PVWatts V8 with hourly NASA POWER weather'
@@ -211,13 +219,16 @@ export default function ReportDownload({
       y += 7;
       doc.setFont('helvetica', 'normal');
       writeWrapped(`Horizontal roof area: ${number(areaSqm, 1)} m2 (${number(sqft, 0)} ft2)`);
-      writeWrapped(`Estimated solar system size: ${number(results.capacityKw, 1)} kW DC`);
+      writeWrapped(`Modeled solar array: ${number(results.capacityKw, 1)} kW DC`);
       writeWrapped(`Estimated solar generation: ${number(results.annualSolarKwh)} kWh/year`);
+      writeWrapped(
+        `Modeled solar specific yield: ${number(specificSolarYield)} kWh per installed kW-year`
+      );
       if (results.capacityFactorPercent !== undefined) {
         writeWrapped(`Modeled AC capacity factor: ${number(results.capacityFactorPercent, 1)}%`);
       }
       writeWrapped(
-        `Potential rainwater collection: ${number(results.annualRainwaterLiters)} L/year (${number(rainGallons)} gal/year)`
+        `Annual rain capture potential: ${number(results.annualRainwaterLiters)} L/year (${number(rainGallons)} gal/year)`
       );
 
       y += 2;
@@ -227,8 +238,14 @@ export default function ReportDownload({
       y += 7;
       doc.setFont('helvetica', 'normal');
       writeWrapped(
-        `Roof tilt ${assumptions.tiltDeg} deg | azimuth ${assumptions.azimuthDeg} deg | panel coverage ${number(assumptions.panelCoverage * 100)}% | module efficiency ${number(assumptions.moduleEfficiency * 100)}% | system losses ${assumptions.lossesPercent}% | rainwater collection efficiency ${number(assumptions.runoffEfficiency * 100)}%`
+        `Roof tilt ${assumptions.tiltDeg} deg | azimuth ${assumptions.azimuthDeg} deg | effective whole-roof panel coverage ${number(assumptions.panelCoverage * 100)}% | module efficiency ${number(assumptions.moduleEfficiency * 100)}% | system losses ${assumptions.lossesPercent}% | roof runoff collection efficiency ${number(assumptions.runoffEfficiency * 100)}%`
       );
+      if (isAboveResidentialReference) {
+        writeWrapped(
+          `Residential size context: this roof-potential estimate is above a common ${RESIDENTIAL_SOLAR_REFERENCE_KW.min}-${RESIDENTIAL_SOLAR_REFERENCE_KW.max} kW residential reference range. It is not a recommended system size or a match to electricity use.`,
+          9
+        );
+      }
 
       y += 2;
       doc.setFont('helvetica', 'bold');
@@ -272,7 +289,10 @@ export default function ReportDownload({
       y += 7;
       doc.setFont('helvetica', 'normal');
       writeWrapped(
-        `Solar method: ${solarProvenance}. Rainwater climate: ${results.climateSource.name}, ${results.climateSource.period}. Rainwater is gross collection potential before storage, demand, first-flush diversion, or local water-quality requirements.`
+        `Solar method: ${solarProvenance}. Total solar generation scales with the assumed effective panel coverage, and all panels receive one modeled tilt and azimuth. The roof outline does not detect individual facets, shade, obstructions, setbacks, structural suitability, electricity use, or economics.`
+      );
+      writeWrapped(
+        `Rainwater climate: ${results.climateSource.name}, ${results.climateSource.period}. Rainwater is roof runoff potential after the selected collection efficiency, not usable water supply. It excludes tank capacity, overflow, first-flush diversion, demand timing, treatment, and local water-quality requirements; seasonal climates may require substantial storage.`
       );
       if (results.solarWarning) {
         writeWrapped(`Fallback solar estimate: ${results.solarWarning}`, 9);
@@ -311,33 +331,42 @@ export default function ReportDownload({
           tabIndex={-1}
           className="text-2xl font-semibold tracking-tight text-gray-900 outline-none dark:text-white"
         >
-          Potential at this roof
+          Screening potential at this roof
         </h2>
         <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">{address}</p>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-3">
         <div className="card p-5">
-          <p className="text-sm text-gray-600 dark:text-gray-300">Solar system</p>
+          <p className="text-sm text-gray-600 dark:text-gray-300">Modeled solar array</p>
           <p className="mt-1 text-2xl font-semibold text-gray-900 dark:text-white">
             {number(results.capacityKw, 1)} kW
           </p>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Estimated DC nameplate</p>
+          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            DC nameplate under current layout assumptions
+          </p>
         </div>
         <div className="card p-5">
           <p className="text-sm text-gray-600 dark:text-gray-300">Solar generation</p>
           <p className="mt-1 text-2xl font-semibold text-gray-900 dark:text-white">
             {number(results.annualSolarKwh)} kWh
           </p>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Estimated per year</p>
+          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            {number(specificSolarYield)} kWh per installed kW-year
+          </p>
         </div>
         <div className="card p-5">
-          <p className="text-sm text-gray-600 dark:text-gray-300">Rainwater potential</p>
+          <p className="text-sm text-gray-600 dark:text-gray-300">
+            Annual rain capture potential
+          </p>
           <p className="mt-1 text-2xl font-semibold text-gray-900 dark:text-white">
             {number(results.annualRainwaterLiters)} L
           </p>
           <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
             {number(rainGallons)} gal/year
+          </p>
+          <p className="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">
+            Before tank capacity, overflow, and demand timing
           </p>
         </div>
       </div>
@@ -347,12 +376,34 @@ export default function ReportDownload({
           Solar: <strong>{solarProvenance}</strong>. Rainwater climate:{' '}
           {results.climateSource.name}, {results.climateSource.period}.
         </p>
+        <p className="mt-2">
+          <strong>How to read solar:</strong> the weather-based specific yield describes production
+          per installed kW. Total capacity and generation depend on the assumed effective
+          whole-roof coverage, with one tilt and azimuth applied to every panel.
+        </p>
+        <p className="mt-2">
+          <strong>How to read rainwater:</strong> this is roof runoff potential after the selected
+          collection efficiency, not usable supply. Capturing the annual total depends on tank
+          size and rainfall timing; strongly seasonal climates may require substantial storage.
+        </p>
         {results.solarWarning && (
           <p role="status" className="mt-2 text-amber-700 dark:text-amber-300">
             <strong>Fallback solar estimate:</strong> {results.solarWarning}
           </p>
         )}
       </div>
+
+      {isAboveResidentialReference && (
+        <div
+          role="note"
+          className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100"
+        >
+          <strong>Residential size context:</strong> this modeled roof potential is above a common{' '}
+          {RESIDENTIAL_SOLAR_REFERENCE_KW.min}–{RESIDENTIAL_SOLAR_REFERENCE_KW.max} kW residential
+          reference range. It can be valid for a large home or commercial roof, but it is not a
+          recommended system size or a match to electricity use.
+        </div>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="card p-4">
@@ -363,7 +414,7 @@ export default function ReportDownload({
         <div className="card p-4">
           <div className="h-72">
             <Bar
-              options={chartOptions('Monthly rainwater potential', 'liters', isDark)}
+              options={chartOptions('Monthly rain capture potential', 'liters', isDark)}
               data={waterData}
             />
           </div>

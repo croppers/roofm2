@@ -38,16 +38,19 @@ Never commit `.env.local` or API keys.
 ## How the estimate works
 
 - **Map and area:** Leaflet displays Esri World Imagery. A user-drawn or suggested OpenStreetMap building polygon is measured geodesically with Turf. The result is horizontal plan-view area, not sloped surface area.
-- **Solar:** The app estimates DC capacity from roof area, tilt, usable coverage, and module efficiency. An open-source PySAM function runs the PVWatts V8 model locally against hourly NASA POWER irradiance, temperature, and wind data. It runs the fixed 2021–2023 weather years independently and returns their mean monthly AC production, making results reproducible while reducing dependence on one unusual year.
-- **Rainwater:** NASA POWER monthly precipitation climatology is converted deterministically using `liters = mm/day × days × plan area m² × collection efficiency`.
+- **Solar:** The app estimates screening technical potential from roof area, tilt, effective whole-roof panel coverage, and module efficiency. The 20% default coverage is a residential starting assumption that acts as a proxy for unsuitable roof faces, shade, obstructions, access paths, setbacks, and panel layout; it is not detected from imagery. An open-source PySAM function runs the PVWatts V8 model locally against hourly NASA POWER irradiance, temperature, and wind data. It runs the fixed 2021–2023 weather years independently and returns their mean monthly AC production, making results reproducible while reducing dependence on one unusual year.
+- **Rainwater:** NASA POWER monthly precipitation climatology is converted deterministically using `liters = mm/day × days × plan area m² × collection efficiency`. The result is roof runoff potential after the selected collection efficiency, not usable water supply.
 - **Report:** jsPDF creates a text-and-table report locally in the browser. The address is not stored by this project.
 
 If hourly weather or the Python model is unavailable, the interface clearly labels a
 lower-detail monthly horizontal-irradiance fallback. Defaults are editable and
 disclosed in the interface. Solar generation, rainwater volume, and the suggested
 building outline are planning estimates—not engineering designs, quotes, or
-guarantees. Detailed shade, obstructions, structural suitability, equipment layout,
-permitting, and utility interconnection are outside the model.
+guarantees. The solar model applies one tilt and azimuth to all panels and does not
+size an array to electricity use. Detailed roof facets, shade, obstructions,
+structural suitability, equipment layout, permitting, and utility interconnection
+are outside the model. Rainwater totals do not model tank capacity, overflow,
+first-flush diversion, demand timing, treatment, or seasonal storage requirements.
 
 ## External services and responsible use
 
