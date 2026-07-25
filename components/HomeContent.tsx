@@ -8,9 +8,11 @@ import ReportDownload, { type PotentialResults } from './ReportDownload';
 import ThemeToggle from './ThemeToggle';
 import {
   DEFAULT_ASSUMPTIONS,
+  RESIDENTIAL_SOLAR_REFERENCE_KW,
   calculateFallbackSolarMonthly,
   calculateMonthlyRainwaterLiters,
   calculateSystemCapacityKw,
+  isAboveResidentialSolarReference,
   type EstimateAssumptions,
   validateMonthlySeries,
 } from '../utils/estimates';
@@ -136,6 +138,8 @@ export default function HomeContent() {
     () => (areaSqm ? calculateSystemCapacityKw(areaSqm, assumptions) : 0),
     [areaSqm, assumptions]
   );
+  const isAboveResidentialReference =
+    isAboveResidentialSolarReference(estimatedCapacity);
 
   const clearEstimate = () => {
     calculationAbortRef.current?.abort();
@@ -430,7 +434,8 @@ export default function HomeContent() {
           </h1>
           <p className="mt-3 max-w-3xl leading-7 text-gray-600 dark:text-gray-300">
             Search for a property, verify its roof outline, then calculate a planning estimate
-            using public building, climate, and solar datasets.
+            using public building, climate, and solar datasets. Solar results are screening
+            technical potential, not a recommended system size.
           </p>
         </section>
 
@@ -539,8 +544,8 @@ export default function HomeContent() {
                 3. Calculate the potential
               </h2>
               <p className="text-sm text-gray-600 dark:text-gray-300">
-                The measured polygon is horizontal plan-view area. Roof tilt is used separately
-                for the solar system estimate.
+                The measured polygon is horizontal plan-view area, not a survey of individual
+                roof faces. Layout assumptions determine how much of it becomes modeled panel area.
               </p>
             </div>
 
@@ -565,9 +570,10 @@ export default function HomeContent() {
 
             <details className="card">
               <summary className="cursor-pointer px-5 py-4 font-medium">
-                Review assumptions
+                Review layout assumptions
                 <span className="ml-2 text-sm font-normal text-gray-500 dark:text-gray-400">
-                  ({format(estimatedCapacity, 1)} kW estimated system)
+                  ({format(assumptions.panelCoverage * 100)}% of whole roof ·{' '}
+                  {format(estimatedCapacity, 1)} kW modeled array)
                 </span>
               </summary>
               <div className="grid gap-4 border-t border-gray-100 p-5 sm:grid-cols-2 lg:grid-cols-3 dark:border-gray-700">
@@ -588,12 +594,13 @@ export default function HomeContent() {
                   onChange={value => updateAssumption('azimuthDeg', value)}
                 />
                 <AssumptionInput
-                  label="Usable panel coverage"
+                  label="Effective panel coverage of whole roof"
                   value={assumptions.panelCoverage * 100}
-                  min={10}
+                  min={5}
                   max={90}
                   suffix="%"
                   onChange={value => updateAssumption('panelCoverage', value / 100)}
+                  helpText="The 20% default is a residential screening proxy for unsuitable roof faces, shade, obstructions, access paths, setbacks, and panel layout."
                 />
                 <AssumptionInput
                   label="Module efficiency used for system size"
@@ -612,7 +619,7 @@ export default function HomeContent() {
                   onChange={value => updateAssumption('lossesPercent', value)}
                 />
                 <AssumptionInput
-                  label="Rainwater efficiency"
+                  label="Roof runoff collection efficiency"
                   value={assumptions.runoffEfficiency * 100}
                   min={50}
                   max={95}
@@ -620,11 +627,35 @@ export default function HomeContent() {
                   onChange={value => updateAssumption('runoffEfficiency', value / 100)}
                 />
                 <p className="text-xs leading-5 text-gray-500 sm:col-span-2 lg:col-span-3 dark:text-gray-400">
-                  Defaults are screening assumptions, not facts about this roof. South is 180°
-                  azimuth in the northern hemisphere.
+                  Defaults are screening assumptions, not detected roof properties. The solar
+                  model applies one tilt and azimuth to all panels; south is 180° azimuth in the
+                  northern hemisphere. It does not size the array to electricity use.
                 </p>
+                {assumptions.panelCoverage > 0.3 && (
+                  <p
+                    role="note"
+                    className="rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-900 sm:col-span-2 lg:col-span-3 dark:bg-amber-950/40 dark:text-amber-200"
+                  >
+                    <strong>High whole-roof coverage:</strong>{' '}
+                    {format(assumptions.panelCoverage * 100)}% may suit a verified large,
+                    simple roof, but is often optimistic for a pitched residential roof.
+                  </p>
+                )}
               </div>
             </details>
+
+            {isAboveResidentialReference && !results && (
+              <div
+                role="note"
+                className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100"
+              >
+                <strong>Residential size check:</strong> the modeled{' '}
+                {format(estimatedCapacity, 1)} kW roof potential is above a common{' '}
+                {RESIDENTIAL_SOLAR_REFERENCE_KW.min}–{RESIDENTIAL_SOLAR_REFERENCE_KW.max} kW
+                residential reference range. That can be valid for a large home or commercial
+                roof, but it is not a recommended system size or a match to electricity use.
+              </div>
+            )}
 
             <button
               type="button"
@@ -706,6 +737,7 @@ interface AssumptionInputProps {
   min: number;
   max: number;
   suffix: string;
+  helpText?: string;
   onChange: (value: number) => void;
 }
 
@@ -715,6 +747,7 @@ function AssumptionInput({
   min,
   max,
   suffix,
+  helpText,
   onChange,
 }: AssumptionInputProps) {
   return (
@@ -737,6 +770,11 @@ function AssumptionInput({
           {suffix}
         </span>
       </span>
+      {helpText && (
+        <span className="mt-1 block text-xs leading-5 text-gray-500 dark:text-gray-400">
+          {helpText}
+        </span>
+      )}
     </label>
   );
 }

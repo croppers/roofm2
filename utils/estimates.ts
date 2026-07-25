@@ -48,10 +48,15 @@ export interface EstimateAssumptions {
   runoffEfficiency: number;
 }
 
+export const RESIDENTIAL_SOLAR_REFERENCE_KW = Object.freeze({
+  min: 6,
+  max: 10,
+});
+
 export const DEFAULT_ASSUMPTIONS: Readonly<EstimateAssumptions> = Object.freeze({
   tiltDeg: 20,
   azimuthDeg: 180,
-  panelCoverage: 0.6,
+  panelCoverage: 0.2,
   moduleEfficiency: 0.2,
   lossesPercent: 14,
   runoffEfficiency: 0.8,
@@ -137,6 +142,16 @@ export function calculateSystemCapacityKw(
     assumptions.panelCoverage *
     assumptions.moduleEfficiency
   );
+}
+
+/**
+ * Provide context for a roof-potential estimate without treating a typical
+ * residential installation as a physical cap. Larger homes and commercial
+ * roofs may legitimately exceed this reference.
+ */
+export function isAboveResidentialSolarReference(capacityKw: number): boolean {
+  validateFiniteNonNegative(capacityKw, 'capacityKw');
+  return capacityKw > RESIDENTIAL_SOLAR_REFERENCE_KW.max;
 }
 
 /**
