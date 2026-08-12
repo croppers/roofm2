@@ -22,7 +22,7 @@
   },
   "dependencies": {
     "@turf/area": "^7.3.0",
-    "@turf/centroid": "^7.2.0",
+    "@turf/centroid": "^7.3.5",
     "@turf/helpers": "^7.3.0",
     "chart.js": "^4.4.9",
     "jspdf": "^4.2.1",
